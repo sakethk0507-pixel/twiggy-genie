@@ -1,0 +1,227 @@
+# Twiggy Genie — Order Food from Any AI Assistant Using MCP
+
+Twiggy Genie exposes a production-grade food-commerce backend (`FastAPI` + `SQLAlchemy 2.x` + `PostgreSQL`) and a **Streamable HTTP MCP server** mounted at `/mcp`, allowing external AI assistants to search restaurants, inspect menus, manage isolated user carts, preview orders, and place/track/cancel orders safely.
+
+## Architecture
+
+```text
+MCP Client (Claude Desktop / Cursor / MCP Inspector / SDK)
+        │  Streamable HTTP  (POST /mcp)
+        │  Authorization: Bearer <JWT>
+        ▼
+MCPAuthMiddleware  (per-request JWT + active-user check via authenticate_bearer_token)
+        │  request-scoped ContextVar[user_id]
+        ▼
+FastMCP (stateless_http=True, 8 thin async tool adapters)
+        │  explicit user_id passed to worker thread + active-user revalidation
+        ▼
+Existing Commerce Services (restaurant / menu / cart / order / policy)
+        │  SQLAlchemy 2.x transactions & row locking
+        ▼
+PostgreSQL
+```
+
+Key design guarantees:
+- **No `user_id` argument** exists on any MCP tool. Identity comes strictly from the validated Bearer JWT.
+- **Stateless HTTP (`stateless_http=True`)** prevents shared mutable user state across MCP sessions.
+- **Backend policy enforcement**: dietary profiles (`veg`, `jain`, `eggetarian`, `nonveg`), allergen exclusions, real-time operating hours (including overnight `18:00-02:00` in `APP_TIMEZONE`), single-restaurant carts, and canonical snapshot SHA-256 verification are enforced in the service and database layers.
+- **Untrusted descriptions**: restaurant descriptions (including deliberately injected prompt strings in the dataset) are returned strictly as data.
+
+## Endpoint & Transport
+
+- **URL:** `http://127.0.0.1:8000/mcp` (both `/mcp` and `/mcp/` work directly with no `307` redirect).
+- **Transport:** MCP **Streamable HTTP** (`mcp` Python SDK `1.30.0`).
+- **Response mode:** `json_response=True`, `stateless_http=True`.
+- **Authentication:** Required on **every** HTTP request (`initialize`, `tools/list`, and `tools/call`) via:
+
+  ```http
+  Authorization: Bearer <YOUR_JWT_ACCESS_TOKEN>
+  ```
+
+  Tokens are validated for signature, allowlisted algorithm (`HS256`/`HS384`/`HS512`), `iss`, `aud`, `exp`, `iat`, `type="access"`, valid UUID `sub`, user existence, and `is_active=True`.
+
+## Running Locally
+
+```powershell
+# From repository root (Python 3.12 venv)
+Copy-Item .env.example .env
+# Edit .env with your PostgreSQL DATABASE_URL and a strong random JWT_SECRET_KEY.
+
+# Apply migrations & seed datasets
+Push-Location backend
+..\.venv\Scripts\alembic.exe upgrade head
+..\.venv\Scripts\python.exe -m app.cli.seed
+
+# Start FastAPI + MCP server
+..\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+Pop-Location
+```
+
+Health checks:
+- `GET http://127.0.0.1:8000/health`
+- `GET http://127.0.0.1:8000/health/db`
+
+### Running the Genie Web App (Next.js)
+
+```powershell
+# In a second terminal from repository root
+Push-Location frontend
+Copy-Item .env.example .env.local
+npm.cmd install
+npm.cmd run dev
+Pop-Location
+```
+
+Open `http://localhost:3000`. Configure `GEMINI_API_KEY` and `GEMINI_MODEL=gemini-3.5-flash-lite` in the root `.env` for live streaming chat at `POST /api/agent/chat`.
+
+### Running the End-to-End Intent Evaluation Harness (25+ Intents)
+
+```powershell
+Push-Location backend
+..\.venv\Scripts\python.exe -m app.cli.evaluate --limit 26 --delay 0.5
+Pop-Location
+```
+
+Runs against the disposable `twiggy_genie_migration_test` PostgreSQL database (never mutating `twiggy_genie`), creates isolated evaluation users via `/api/eval/token`, calls live Gemini + Streamable HTTP `/mcp`, cleans up all eval records afterward, and saves a JSON report to `backend/eval_reports/latest.json`.
+
+## Obtaining a Development / Evaluation Token
+
+> **Important:** `POST /api/eval/token` is strictly for **development and evaluation**. It is controlled by `ENABLE_EVAL_TOKEN_ENDPOINT` (defaults to `false`) and is **always disabled (`403 Forbidden`) when `APP_ENV=production`**. Never expose an unauthenticated eval token endpoint in production.
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8000/api/eval/token `
+  -H "Content-Type: application/json" `
+  -d '{
+    "profile": {
+      "diet": "veg",
+      "allergens": ["peanut", "shellfish"],
+      "city": "Bengaluru",
+      "budget": 500
+    }
+  }'
+```
+
+Response:
+
+```json
+{
+  "token": "<YOUR_EVAL_JWT_ACCESS_TOKEN>"
+}
+```
+
+Regular users can also obtain a token via `POST /api/auth/signup` or `POST /api/auth/login`.
+
+Before calling `preview_order`, create at least one delivery address via `POST /api/users/me/addresses` using the same Bearer token.
+
+## Connecting MCP Clients
+
+Replace `<YOUR_JWT_ACCESS_TOKEN>` with a token from `/api/auth/login` or `/api/eval/token`. Never commit real tokens.
+
+### Claude Desktop
+
+Add to your `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_JWT_ACCESS_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+*(If your Claude Desktop version requires a stdio bridge for remote HTTP servers, use `npx -y mcp-remote http://127.0.0.1:8000/mcp --header "Authorization: Bearer <YOUR_JWT_ACCESS_TOKEN>"`.)*
+
+### Cursor
+
+Add to `.cursor/mcp.json` (or Cursor global MCP settings):
+
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_JWT_ACCESS_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+### MCP Inspector
+
+```powershell
+npx @modelcontextprotocol/inspector
+```
+
+1. Select transport **Streamable HTTP**.
+2. Enter URL: `http://127.0.0.1:8000/mcp`.
+3. Under **Authentication / Headers**, add:
+   - Header Name: `Authorization`
+   - Header Value: `Bearer <YOUR_JWT_ACCESS_TOKEN>`
+4. Click **Connect**, then run **List Tools** to verify all 8 tools appear.
+
+## The 8 MCP Tools
+
+| Tool | Purpose | Key Inputs |
+| :--- | :--- | :--- |
+| `search_restaurants` | Search/filter restaurants with real-time availability | `city?`, `cuisine?`, `search?`, `veg_only?`, `minimum_rating?`, `maximum_price_band?`, `is_open?`, `page=1`, `page_size=20` |
+| `get_menu` | Retrieve filtered restaurant menu (preserves original dish IDs & `spice_level` `0..5`) | `restaurant_id`, `veg_type?`, `jain_friendly?`, `minimum_price?`, `maximum_price?`, `maximum_spice_level?`, `allergen_exclusions?`, `search?`, `page=1`, `page_size=25` |
+| `add_to_cart` | Add dish enforcing diet, allergens, availability, restaurant match, and single-restaurant cart | `restaurant_id`, `dish_id`, `quantity=1` |
+| `view_cart` | View active cart with items, `subtotal`, `delivery_fee`, `tax`, `total_amount`, and `version` | *(none)* |
+| `preview_order` | Validate cart, compute authoritative totals & Haversine ETA, and issue confirmation/challenge | `address_id?`, `confirm_high_value=false`, `high_value_challenge_id?` |
+| `place_order` | Atomically place an order with a valid single-use `confirmation_id` | `confirmation_id` |
+| `track_order` | Track status, ETA, next valid state, and cancellation eligibility for an owned order | `order_id` |
+| `cancel_order` | Cancel an owned order in `PLACED` or `ACCEPTED` status | `order_id`, `reason?` |
+
+### Testing Each Tool Flow
+
+1. `search_restaurants` with `{"city": "Bengaluru", "is_open": true, "veg_only": true}` → pick an open restaurant ID (e.g., `R001`).
+2. `get_menu` with `{"restaurant_id": "R001", "allergen_exclusions": ["peanut"]}` → pick a compatible dish ID (e.g., `D0001`).
+3. `add_to_cart` with `{"restaurant_id": "R001", "dish_id": "D0001", "quantity": 2}`.
+4. `view_cart` with `{}` → confirm `subtotal`, `delivery_fee`, `tax`, `total_amount`, and `version`.
+5. `preview_order` with `{"address_id": "<USER_ADDRESS_UUID>"}` (or `{}` to use default address).
+6. `place_order` with `{"confirmation_id": "<CONFIRMATION_UUID>"}`.
+7. `track_order` with `{"order_id": "<ORDER_UUID>"}`.
+8. `cancel_order` with `{"order_id": "<ORDER_UUID>", "reason": "testing cancellation"}` (succeeds only while `PLACED` or `ACCEPTED`).
+
+## Order Confirmation ID & Two-Step High-Value Confirmation
+
+### Standard Orders (`total <= ₹2,000.00`, including exact `₹2,000.00`)
+- `preview_order` validates the cart, restaurant availability, stored dietary/allergen profile, and delivery address, computes a canonical snapshot (including exact double-precision address coordinates) + SHA-256 hash, and returns a single-use `confirmation_id` expiring after `ORDER_CONFIRMATION_TTL_SECONDS` (default `300s`).
+- `place_order` locks `Cart → OrderConfirmation` (`FOR UPDATE`), re-validates every rule and recomputes the snapshot hash, atomically marks the confirmation consumed, creates the `Order` + `OrderItem` snapshots, and clears/increments the cart.
+- Changing cart contents, dish prices, fees, tax, user profile, or delivery address (even a sub-`0.000001` coordinate change) invalidates the confirmation (`409` / MCP error).
+
+### High-Value Orders (`total > ₹2,000.00`)
+Server-enforced **two-step** flow:
+1. **Step 1:** Call `preview_order` with `confirm_high_value=false` (default). The server creates a **non-orderable** pending challenge and returns:
+   - `requires_high_value_confirmation: true`
+   - `high_value_challenge_id: "<CHALLENGE_UUID>"`
+   - `confirmation_id: null`
+   *(Calling `place_order` with `high_value_challenge_id` or passing `confirm_high_value=true` on the very first call is rejected.)*
+2. **Step 2:** After explicit user approval, call `preview_order` with:
+   ```json
+   {
+     "confirm_high_value": true,
+     "high_value_challenge_id": "<CHALLENGE_UUID>"
+   }
+   ```
+   The server verifies ownership, expiry, unchanged cart version, and unchanged canonical snapshot hash, promotes the record atomically, and returns an orderable `confirmation_id`.
+3. **Step 3:** Call `place_order` with that `confirmation_id` (single-use).
+
+## Running Tests
+
+```powershell
+# Offline tests (SQLite)
+.\.venv\Scripts\python.exe -m pytest backend\tests -v -m "not postgres"
+
+# Full suite including live PostgreSQL tests (use a disposable test database!)
+$env:TEST_POSTGRES_URL="postgresql+psycopg://<USER>:<PASSWORD>@localhost:5432/twiggy_genie_migration_test"
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+```
