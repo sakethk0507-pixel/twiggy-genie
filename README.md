@@ -2,6 +2,19 @@
 
 Twiggy Genie exposes a production-grade food-commerce backend (`FastAPI` + `SQLAlchemy 2.x` + `PostgreSQL`) and a **Streamable HTTP MCP server** mounted at `/mcp`, allowing external AI assistants to search restaurants, inspect menus, manage isolated user carts, preview orders, and place/track/cancel orders safely.
 
+## Live Deployment
+
+| Service | URL |
+| :--- | :--- |
+| **Web App (Vercel)** | https://twiggy-genie-phi-eosin.vercel.app |
+| **Commerce API (Render)** | https://twiggy-genie-api-kw2h.onrender.com |
+| **Interactive API Docs (Swagger)** | https://twiggy-genie-api-kw2h.onrender.com/docs |
+| **Health / DB Health** | https://twiggy-genie-api-kw2h.onrender.com/health · https://twiggy-genie-api-kw2h.onrender.com/health/db |
+| **MCP Endpoint (Streamable HTTP)** | `https://twiggy-genie-api-kw2h.onrender.com/mcp` *(requires `Authorization: Bearer <JWT>`)* |
+
+- **Verified status:** `117/117` backend pytest tests passing (SQLite + PostgreSQL), Next.js production build clean, `25/26` live Gemini intent evaluation (`gemini-3.5-flash-lite`), and full live E2E verification (120 restaurants, 25 dishes/restaurant, CORS, signup, 8 MCP tools, and streaming Gemini chat).
+- **Note:** Render free-tier web services sleep when idle (first request after sleep takes ~30–60s). Production mode automatically disables `POST /api/eval/token` and `POST /api/orders/{id}/advance` (`403 Forbidden`).
+
 ## Architecture
 
 ```text
