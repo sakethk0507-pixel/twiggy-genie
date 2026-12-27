@@ -14,6 +14,44 @@ Twiggy Genie exposes a production-grade food-commerce backend (`FastAPI` + `SQLA
 
 - **Verified status:** `117/117` backend pytest tests passing (SQLite + PostgreSQL), Next.js production build clean, `25/26` live Gemini intent evaluation (`gemini-3.5-flash-lite`), and full live E2E verification (120 restaurants, 25 dishes/restaurant, CORS, signup, 8 MCP tools, and streaming Gemini chat).
 - **Note:** Render free-tier web services sleep when idle (first request after sleep takes ~30–60s). Production mode automatically disables `POST /api/eval/token` and `POST /api/orders/{id}/advance` (`403 Forbidden`).
+- **Architecture & trade-offs:** See [ARCHITECTURE.md](ARCHITECTURE.md) for system diagrams, ER data model, and engineering decisions.
+
+## Test Logins & Evaluation Accounts
+
+No hardcoded default passwords or pre-seeded user accounts are committed to the repository.
+
+- **Live Web App (https://twiggy-genie-phi-eosin.vercel.app):** Create any test account via the **Sign up** tab (`email`, `password` ≥ 8 chars with upper/lower/digit/symbol, `name`, optional `city`). After signing in:
+  1. Open **Profile** to set `diet` (`veg`, `jain`, `eggetarian`, `nonveg`), `allergens`, `city`, and `default_budget`.
+  2. Add at least one **delivery address** (required before `preview_order`).
+  3. Chat with **Genie** (e.g., *"Find a spicy peanut-free veg dish in Bengaluru under 300"*).
+- **Local Dev / Evaluation Harness (`POST /api/eval/token`):** Only enabled when `APP_ENV != production` and `ENABLE_EVAL_TOKEN_ENDPOINT=true`. Each request creates an isolated user profile + cart and returns a fresh JWT bearer token (always returns `403` in production).
+
+## Feature Status
+
+| Area | Status | Details |
+| :--- | :--- | :--- |
+| Auth & user profiles | Complete | Argon2id password hashing, JWT (`iss`/`aud`/`exp`/`type="access"`), 4 diets, 7 allergen exclusions, nullable profile city (`0002`), row-locked default address |
+| Restaurant & menu discovery | Complete | SQL filtering, real-time `open_hours` evaluation (incl. overnight `18:00-02:00` IST) before pagination, `spice_level` `0..5`, duplicate dish names supported |
+| Dataset seeding | Complete | Idempotent CLI (`app.cli.seed`) importing `120` restaurants (`R001`–`R120`) and `3,000` dishes (`D0001`–`D3000`); source files untouched |
+| Cart & dietary enforcement | Complete | Single-restaurant cart, server-side diet/allergen/availability checks, version bump on every mutation |
+| Order confirmation & lifecycle | Complete | Lossless coordinate SHA-256 snapshot, server-enforced 2-step `> ₹2,000` challenge, transactional `FOR UPDATE` single-use placement, cancellation restricted to `PLACED`/`ACCEPTED` |
+| MCP Streamable HTTP server (`/mcp`) | Complete | `mcp==1.30.0`, `stateless_http=True`, per-request JWT auth, exact 8 tools, exact-host DNS rebinding protection |
+| Genie AI Agent (`POST /api/agent/chat`) | Complete | Provider-independent `LLMProvider`, `google-genai` (`gemini-3.5-flash-lite`), SSE streaming, deterministic confirmation-turn guard, `thought_signature` round-trip, bounded `429` retries |
+| Next.js Web App | Complete | Next.js 15 / React 19 / TypeScript / Tailwind CSS v4, deployed live on Vercel |
+| Intent evaluation harness | Complete | `25/26` passed (`96.2%`) live on `gemini-3.5-flash-lite` + MCP + PostgreSQL (`app.cli.evaluate`) |
+| Production deployment | Complete | Live on Vercel + Render Docker + PostgreSQL 18; `117/117` backend pytest green |
+| GUI MCP clients (Claude Desktop / Cursor / Inspector) | Documented | Config snippets provided; verified programmatically via official Python `mcp` SDK `ClientSession` over live HTTP (not interactively launched in desktop GUIs) |
+
+## AI Usage Log
+
+- **Development assistance:** Used Google Antigravity (AI coding assistant) incrementally across Phases 1–8 for architecture design, scaffolding, unit/integration test generation, security auditing, production deployment config (`Dockerfile`, `render.yaml`, `vercel.json`), and documentation. Every phase was reviewed, tested locally against SQLite and PostgreSQL, and verified live before pushing.
+- **Runtime AI model:** Google Gemini (`gemini-3.5-flash-lite` via `google-genai`) powers natural-language reasoning and structured tool selection inside `POST /api/agent/chat`. All business rules (dietary filtering, allergen exclusion, pricing, availability, confirmation integrity, and ownership isolation) are enforced deterministically by the backend and PostgreSQL, never delegated to the LLM.
+- **Key issues caught by live testing & auditing:**
+  - Gemini 3.5 multi-turn function calling requires echoing `thought_signature` on `function_call` parts (fixed in `backend/app/agent/llm_provider.py`).
+  - Live eval intent #01 caught Gemini chaining `preview_order` → `place_order` in one turn (added deterministic confirmation-turn guard in `backend/app/agent/orchestrator.py` and tightened `prompts.py`).
+  - Audit fixes closed `is_open` static-flag filtering, added full delivery address + lossless coordinate serialization to the SHA-256 snapshot, and enforced a two-step server challenge above `₹2,000.00`.
+  - FastMCP `TransportSecurityMiddleware` rejects leading wildcards (`*.onrender.com`), so `backend/start.sh` appends the exact `RENDER_EXTERNAL_HOSTNAME`.
+  - Live free-tier Gemini `429` throttling prompted bounded retry-with-backoff in `GeminiLLMProvider`.
 
 ## Architecture
 
