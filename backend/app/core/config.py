@@ -30,7 +30,7 @@ class Settings(BaseSettings):
 
     # No hardcoded credentials: must be provided via environment or .env.
     database_url: str = Field(..., min_length=1)
-    db_connect_timeout_seconds: int = Field(default=2, ge=1, le=30)
+    db_connect_timeout_seconds: int = Field(default=10, ge=1, le=30)
 
     # Points directly at the untouched source dataset directory.
     dataset_dir: Path = Field(default=DEFAULT_DATASET_DIR)
@@ -69,6 +69,18 @@ class Settings(BaseSettings):
 
     # CORS origins for the Genie Next.js frontend (comma-separated).
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        if not isinstance(value, str):
+            return value
+        trimmed = value.strip()
+        if trimmed.startswith("postgres://"):
+            return "postgresql+psycopg://" + trimmed[len("postgres://") :]
+        if trimmed.startswith("postgresql://"):
+            return "postgresql+psycopg://" + trimmed[len("postgresql://") :]
+        return trimmed
 
     @field_validator("jwt_algorithm")
     @classmethod

@@ -79,6 +79,17 @@ def create_app(
         lifespan=lifespan,
     )
     application.include_router(health_router)
+
+    @application.get("/", tags=["health"], include_in_schema=False)
+    def root() -> dict[str, str]:
+        return {
+            "service": settings.app_name,
+            "status": "ok",
+            "docs": "/docs",
+            "health": "/health",
+            "health_db": "/health/db",
+            "mcp": "/mcp",
+        }
     application.include_router(auth_router)
     application.include_router(users_router)
     application.include_router(eval_router)

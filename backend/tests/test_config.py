@@ -108,3 +108,31 @@ def test_absolute_dataset_dir_is_preserved(
 
     settings = Settings(_env_file=None)
     assert settings.dataset_dir == tmp_path.resolve()
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        (
+            "postgres://user:pass@host.example:5432/twiggy",
+            "postgresql+psycopg://user:pass@host.example:5432/twiggy",
+        ),
+        (
+            "postgresql://user:pass@host.example:5432/twiggy?sslmode=require",
+            "postgresql+psycopg://user:pass@host.example:5432/twiggy?sslmode=require",
+        ),
+        (
+            "postgresql+psycopg://user:pass@host.example:5432/twiggy",
+            "postgresql+psycopg://user:pass@host.example:5432/twiggy",
+        ),
+        ("sqlite:///:memory:", "sqlite:///:memory:"),
+    ],
+)
+def test_database_url_normalizes_for_psycopg(
+    monkeypatch: pytest.MonkeyPatch,
+    raw_url: str,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", raw_url)
+    settings = Settings(_env_file=None)
+    assert settings.database_url == expected

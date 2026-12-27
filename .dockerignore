@@ -1,0 +1,33 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Git & tooling
+.git
+.gitignore
+.vscode
+.idea
+
+# Python caches & virtualenvs
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+*.egg-info
+backend/tests
+backend/eval_reports
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+pgdata
+
+# Frontend (deployed separately on Vercel)
+frontend

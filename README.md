@@ -215,6 +215,41 @@ Server-enforced **two-step** flow:
    The server verifies ownership, expiry, unchanged cart version, and unchanged canonical snapshot hash, promotes the record atomically, and returns an orderable `confirmation_id`.
 3. **Step 3:** Call `place_order` with that `confirmation_id` (single-use).
 
+## Production Deployment (Free Tier: Render + Vercel)
+
+### 1. Backend + PostgreSQL on Render (`render.yaml`)
+
+1. Sign in at [render.com](https://render.com) → **New** → **Blueprint**.
+2. Select repository **`sakethk0507-pixel/twiggy-genie`**. Render detects [render.yaml](render.yaml) and provisions:
+   - `twiggy-genie-db` (free PostgreSQL database)
+   - `twiggy-genie-api` (free Docker web service built from [backend/Dockerfile](backend/Dockerfile), health check at `/health`)
+3. Set the two prompted secret/origin values in Render:
+   - `GEMINI_API_KEY` — your Gemini API key
+   - `CORS_ORIGINS` — set to your exact Vercel URL once deployed (e.g. `https://twiggy-genie.vercel.app`, no trailing slash)
+4. On container startup, [backend/start.sh](backend/start.sh) automatically:
+   - Sets `MCP_SERVER_URL=http://127.0.0.1:$PORT/mcp` (internal loopback, zero TLS hairpin)
+   - Allows `RENDER_EXTERNAL_HOSTNAME` in FastMCP's DNS rebinding allowlist so external MCP clients can connect to `https://<service>.onrender.com/mcp`
+   - Runs `alembic upgrade head` (with cold-start retries)
+   - Runs idempotent `python -m app.cli.seed` (120 restaurants, 3,000 dishes)
+   - Starts `uvicorn` on `0.0.0.0:$PORT`
+
+> **Database lifespan note:** Render's free PostgreSQL database expires 30 days after creation. For permanent free hosting, create a free PostgreSQL database on [Neon](https://neon.tech) or [Supabase](https://supabase.com) and paste its connection string into `DATABASE_URL` on Render (`postgres://` and `postgresql://` URLs are automatically normalized to `postgresql+psycopg://`).
+
+### 2. Frontend on Vercel (`frontend/`)
+
+1. Sign in at [vercel.com](https://vercel.com) → **Add New** → **Project**.
+2. Import **`sakethk0507-pixel/twiggy-genie`**.
+3. Set **Root Directory** to `frontend`. (Vercel detects Next.js via [frontend/vercel.json](frontend/vercel.json).)
+4. Add environment variable:
+   - `NEXT_PUBLIC_API_BASE_URL` = `https://<your-render-service>.onrender.com` *(no trailing slash)*
+5. Click **Deploy**, then copy the live `https://*.vercel.app` URL into `CORS_ORIGINS` on Render and redeploy/restart Render.
+
+### 3. Production Security Defaults
+
+- `APP_ENV=production` automatically disables `POST /api/eval/token` and `POST /api/orders/{id}/advance` (`403 Forbidden`).
+- Never commit `.env` or API keys to GitHub.
+- Render free-tier web services spin down when idle; the first request after sleep can take ~30–60 seconds to wake up.
+
 ## Running Tests
 
 ```powershell
